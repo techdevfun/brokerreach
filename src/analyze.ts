@@ -17,6 +17,11 @@ export interface RealmResult {
   enabledIdps: string[];
   reachableUsers: RealmUser[];
   reachableAdmins: RealmUser[];
+  // Reach if a disabled realm were re-enabled (empty for enabled
+  // realms, where reachable* already says it). Keeps explain wording
+  // consistent with REALM_ADMIN_IF_REENABLED.
+  usersIfReenabled: RealmUser[];
+  adminsIfReenabled: RealmUser[];
   findings: Finding[];
 }
 
@@ -181,6 +186,8 @@ export function analyzeRealm(
     enabledIdps: enabledIdps.map((p) => p.alias),
     reachableUsers,
     reachableAdmins,
+    usersIfReenabled: realm.enabled ? [] : wouldBeReachable,
+    adminsIfReenabled: realm.enabled ? [] : wouldBeAdmins,
     findings,
   };
 }

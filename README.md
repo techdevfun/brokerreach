@@ -62,7 +62,7 @@ with identity providers and users included; or `kc.sh export`), then:
 node dist/cli.js scan realm-export.json --version 26.8.2
 node dist/cli.js inventory realm-export.json --version 26.8.2
 node dist/cli.js explain shop realm-export.json --version 26.8.2
-node dist/cli.js hunt events.jsonl --realms realm-export.json
+node dist/cli.js hunt events.jsonl --realms realm-export.json other-realm.json
 node dist/cli.js playbook --version 26.8.2 realm-export.json
 ```
 
@@ -131,8 +131,11 @@ package or binary.
 - Hunt sees only the log data supplied, in Keycloak event/admin-event shape,
   and scopes admin and federated-link checks to each event's own realm. An
   empty, broken or incomplete log reports REVIEW/UNKNOWN with the count of
-  unparseable lines, never a clean "no signs". No hits in an export is not
-  proof of no abuse on the server.
+  unparseable lines, never a clean "no signs". `--realms` takes every export
+  path after it; hunt without `--realms` cannot run the admin/link checks,
+  so any broker login then reports REVIEW/UNKNOWN ("realm exports not
+  supplied, admin/link checks not run"), never NO_SIGNS. No hits in an
+  export is not proof of no abuse on the server.
 
 ## Roadmap
 

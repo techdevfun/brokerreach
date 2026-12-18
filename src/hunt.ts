@@ -323,8 +323,12 @@ export function hunt(
   }
 
   // H4: broker login for a user with no federated link in that realm's
-  // export. Missing export data is UNKNOWN, never a WITHOUT_LINK claim.
-  if (realms.length) {
+  // export. Missing export data is UNKNOWN, never a WITHOUT_LINK claim
+  // and never a clean NO_SIGNS: that holds when no export was supplied
+  // at all, exactly as when the supplied exports miss the event's
+  // realm. Rules that need no export (H1 literal admin, H2, H3) above
+  // still report their real signs alongside this UNKNOWN.
+  {
     const unchecked = new Map<string, { count: number; first: LogEvent }>();
     for (const e of brokerLogins) {
       const exported = realmByName.get(e.realm);
@@ -362,7 +366,9 @@ export function hunt(
           "not be checked for admin status or a federated link: " +
           (exported
             ? "the realm export has no users field"
-            : "no export for that realm was supplied") +
+            : realms.length
+              ? "no export for that realm was supplied"
+              : "realm exports not supplied, admin/link checks not run") +
           "; missing data is UNKNOWN, not a clean link check",
         username: "",
         realm: realmName,

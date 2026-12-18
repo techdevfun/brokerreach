@@ -25,7 +25,12 @@ Usage:
   brokerreach explain <realm> <export.json|dir ...> [--version <v>]
   brokerreach hunt <events.json|events.jsonl> [--realms <export ...>] [--json]
   brokerreach playbook [--version <v>] [export.json|dir ...]
+  brokerreach <command> --help
 
+--realms takes every export path that follows it (files or directories,
+repeatable). Hunt without --realms cannot check admin status or
+federated links, so a broker login then reports REVIEW/UNKNOWN, never
+a clean "no signs".
 Version may also come from --version-file <file> or $BROKERREACH_VERSION.
 Exit codes: 0 contained / no hunt hits, 1 exposed / hunt hits, 2 review
 or an empty, broken or incomplete hunt log (under the default
@@ -61,8 +66,18 @@ function parseArgs(argv: string[]): Args {
     };
     if (a === "--version") args.version = next();
     else if (a === "--version-file") args.versionFile = next();
-    else if (a === "--realms") args.realms.push(next());
-    else if (a === "--sarif") args.sarif = next();
+    else if (a === "--realms") {
+      // HELP documents [--realms <export ...>]: take every following
+      // non-flag path, so no export file is silently dropped into the
+      // positional list. Repeatable; directories expand in loadRealms.
+      let taken = 0;
+      while (i + 1 < argv.length && !argv[i + 1]!.startsWith("--")) {
+        args.realms.push(argv[++i]!);
+        taken++;
+      }
+      if (!taken)
+        throw new Error("--realms needs at least one export path after it");
+    } else if (a === "--sarif") args.sarif = next();
     else if (a === "--summary") args.summary = next();
     else if (a === "--json") args.json = true;
     else if (a === "--fail-on") {
@@ -82,7 +97,15 @@ function parseArgs(argv: string[]): Args {
 function expandPaths(paths: string[]): string[] {
   const files: string[] = [];
   for (const p of paths) {
-    const st = statSync(p);
+    let st;
+    try {
+      st = statSync(p);
+    } catch (err) {
+      throw new Error(
+        `cannot read realm export "${p}": ${(err as Error).message}`,
+        { cause: err },
+      );
+    }
     if (st.isDirectory()) {
       for (const name of readdirSync(p).sort()) {
         if (name.endsWith(".json")) files.push(join(p, name));
@@ -97,9 +120,18 @@ function loadRealms(paths: string[]): Realm[] {
     throw new Error("pass at least one realm export file or directory");
   const realms: Realm[] = [];
   for (const file of expandPaths(paths)) {
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (err) {
+      throw new Error(
+        `cannot read realm export "${file}": ${(err as Error).message}`,
+        { cause: err },
+      );
+    }
     let doc: unknown;
     try {
-      doc = JSON.parse(readFileSync(file, "utf8"));
+      doc = JSON.parse(text);
     } catch (err) {
       throw new Error(`${file}: invalid JSON (${(err as Error).message})`, {
         cause: err,
@@ -129,6 +161,12 @@ function main(argv: string[]): number {
   ) {
     process.stdout.write(HELP);
     return command ? 0 : 2;
+  }
+  // --help / -h anywhere after a command prints help and exits 0
+  // (hunt --help included), instead of "unknown flag".
+  if (rest.includes("--help") || rest.includes("-h")) {
+    process.stdout.write(HELP);
+    return 0;
   }
   const args = parseArgs(rest);
   const version = classifyVersion(resolveVersion(args));
@@ -170,9 +208,22 @@ function main(argv: string[]): number {
   if (command === "hunt") {
     const logPath = args.positional[0];
     if (!logPath) throw new Error("hunt needs an events file (JSON or JSONL)");
-    const { events, diagnostics } = parseLogDetailed(
-      readFileSync(logPath, "utf8"),
-    );
+    if (args.positional.length > 1)
+      throw new Error(
+        `hunt takes one events file; unexpected extra argument(s): ` +
+          `${args.positional.slice(1).join(", ")} ` +
+          "(realm exports belong after --realms)",
+      );
+    let logText: string;
+    try {
+      logText = readFileSync(logPath, "utf8");
+    } catch (err) {
+      throw new Error(
+        `cannot read events file "${logPath}": ${(err as Error).message}`,
+        { cause: err },
+      );
+    }
+    const { events, diagnostics } = parseLogDetailed(logText);
     const realms = args.realms.length ? loadRealms(args.realms) : [];
     const findings = hunt(events, realms, diagnostics);
     if (args.json) {

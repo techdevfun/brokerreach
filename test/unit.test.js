@@ -4,7 +4,14 @@ import test from "node:test";
 import { analyze, exitCode } from "../dist/analyze.js";
 import { hunt, parseLog, parseLogDetailed } from "../dist/hunt.js";
 import { parseExport } from "../dist/realm.js";
-import { scanJson, scanSarif, scanSummary, scanText } from "../dist/report.js";
+import {
+  explainText,
+  inventoryText,
+  scanJson,
+  scanSarif,
+  scanSummary,
+  scanText,
+} from "../dist/report.js";
 import { classifyVersion } from "../dist/version.js";
 
 const realm = (over = {}) => ({
@@ -577,5 +584,81 @@ test("user credentials and client apiKey are counted, never printed", () => {
     assert.ok(!out.includes("DO-NOT-PRINT-HASH"));
     assert.ok(!out.includes("DO-NOT-PRINT-SALT"));
     assert.ok(!out.includes("DO-NOT-PRINT-APIKEY"));
+  }
+});
+
+// --- gap-fill round 2 ---
+test("hunt broker login with no realm exports is UNKNOWN, never clean", () => {
+  const events = parseLog(
+    JSON.stringify([
+      {
+        type: "LOGIN",
+        realmId: "shop",
+        username: "bob",
+        details: { identity_provider: "corp" },
+      },
+    ]),
+  );
+  const findings = hunt(events);
+  assert.ok(
+    findings.some(
+      (f) => f.id === "FEDERATED_LINK_UNKNOWN" && f.level === "review",
+    ),
+  );
+  assert.match(
+    findings.find((f) => f.id === "FEDERATED_LINK_UNKNOWN").message,
+    /realm exports not supplied, admin\/link checks not run/,
+  );
+  // A real sign that needs no export is still reported alongside.
+  const adminEvents = parseLog(
+    JSON.stringify([
+      {
+        type: "LOGIN",
+        realmId: "master",
+        username: "admin",
+        details: { identity_provider: "corp" },
+      },
+    ]),
+  );
+  const adminFindings = hunt(adminEvents);
+  assert.ok(
+    adminFindings.some(
+      (f) => f.id === "ADMIN_LOGIN_VIA_BROKER" && f.level === "exposed",
+    ),
+  );
+  assert.ok(adminFindings.some((f) => f.id === "FEDERATED_LINK_UNKNOWN"));
+  // No broker login: nothing for the admin/link checks to judge.
+  const local = parseLog(
+    JSON.stringify([
+      { type: "LOGIN", realmId: "shop", username: "bob", details: {} },
+    ]),
+  );
+  assert.deepEqual(hunt(local), []);
+});
+test("explain disabled realm names the admin re-enabling would expose", () => {
+  const doc = realm({
+    realm: "shop",
+    enabled: false,
+    users: [
+      { username: "alice", enabled: true },
+      { username: "bob", enabled: true, realmRoles: ["admin"] },
+    ],
+  });
+  const result = analyze(parseExport(doc, "t"), classifyVersion("26.8.2"));
+  const explained = explainText(result, "shop");
+  assert.match(explained, /0 enabled local user\(s\) in reach/);
+  assert.match(explained, /including realm admin: bob/);
+  assert.match(explained, /REALM_ADMIN_IF_REENABLED/);
+  // No output format may claim there is no realm admin.
+  for (const out of [
+    explained,
+    scanText(result),
+    scanJson(result),
+    scanSummary(result),
+    scanSarif(result),
+    inventoryText(result),
+  ]) {
+    assert.ok(!/no realm admin/.test(out), out);
+    assert.match(out, /bob/);
   }
 });

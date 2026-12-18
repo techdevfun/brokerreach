@@ -232,6 +232,23 @@ export function explainText(
     }
     if (r.realm.users === null) {
       lines.push("    -> reachable users unknown: export has no users field");
+    } else if (!r.realm.enabled) {
+      // Nobody is in reach while the realm is disabled, but never say
+      // "no realm admin" when the export (and the
+      // REALM_ADMIN_IF_REENABLED finding below) names one.
+      const exportAdmins = r.realm.users.filter((u) => u.enabled && u.isAdmin);
+      lines.push(
+        "    -> 0 enabled local user(s) in reach while the realm is disabled" +
+          (r.adminsIfReenabled.length
+            ? `; re-enabling it would put ${r.usersIfReenabled.length} enabled ` +
+              `local user(s) in reach, including realm admin: ` +
+              r.adminsIfReenabled.map((u) => u.username).join(", ")
+            : exportAdmins.length
+              ? `; realm admin in this export: ` +
+                `${exportAdmins.map((u) => u.username).join(", ")} ` +
+                "(not in reach while the realm is disabled)"
+              : "; no enabled realm admin in this export"),
+      );
     } else {
       lines.push(
         `    -> ${r.reachableUsers.length} enabled local user(s) in reach` +

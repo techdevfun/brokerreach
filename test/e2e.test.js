@@ -263,3 +263,124 @@ test("scan on 26.9.0 and 27.0.0 is REVIEW unknown, not contained", () => {
     assert.match(r.stdout, /verdict: REVIEW/);
   }
 });
+
+test("hunt --realms reads every export file after the flag", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brokerreach-"));
+  const shop = join(dir, "shop.json");
+  const other = join(dir, "other.json");
+  const log = join(dir, "events.json");
+  const base = {
+    enabled: true,
+    identityProviders: [
+      { alias: "corp", providerId: "oidc", enabled: true, config: {} },
+    ],
+  };
+  writeFileSync(
+    shop,
+    JSON.stringify({
+      ...base,
+      realm: "shop",
+      users: [{ username: "bob", enabled: true, realmRoles: ["admin"] }],
+    }),
+  );
+  writeFileSync(
+    other,
+    JSON.stringify({
+      ...base,
+      realm: "other",
+      users: [
+        {
+          username: "bob",
+          enabled: true,
+          federatedIdentities: [{ identityProvider: "corp" }],
+        },
+      ],
+    }),
+  );
+  writeFileSync(
+    log,
+    JSON.stringify([
+      {
+        type: "LOGIN",
+        realmId: "other",
+        username: "bob",
+        details: { identity_provider: "corp" },
+      },
+    ]),
+  );
+  // Both files after one --realms: the second file must be read, so
+  // bob's link in "other" is seen and the hunt is clean either order.
+  for (const realms of [
+    [shop, other],
+    [other, shop],
+  ]) {
+    const r = run(["hunt", log, "--realms", ...realms]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /no broker-login abuse signs/);
+  }
+  // An unreadable export after --realms is a clear error, never a
+  // silently dropped file.
+  const missing = join(dir, "missing.json");
+  const bad = run(["hunt", log, "--realms", shop, missing]);
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /cannot read realm export/);
+  assert.ok(bad.stderr.includes("missing.json"));
+  // --realms with no path, and stray positional arguments, error out.
+  assert.equal(run(["hunt", log, "--realms", "--json"]).status, 2);
+  const stray = run(["hunt", log, other]);
+  assert.equal(stray.status, 2);
+  assert.match(stray.stderr, /unexpected extra argument/);
+});
+test("hunt broker login without --realms exits 2 REVIEW, not NO_SIGNS", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brokerreach-"));
+  const log = join(dir, "events.json");
+  writeFileSync(
+    log,
+    JSON.stringify([
+      {
+        type: "LOGIN",
+        realmId: "shop",
+        username: "bob",
+        details: { identity_provider: "corp" },
+      },
+    ]),
+  );
+  const r = run(["hunt", log, "--json"]);
+  assert.equal(r.status, 2);
+  const doc = JSON.parse(r.stdout);
+  assert.equal(doc.result, "REVIEW");
+  assert.ok(
+    doc.findings.some(
+      (f) =>
+        f.id === "FEDERATED_LINK_UNKNOWN" &&
+        /realm exports not supplied, admin\/link checks not run/.test(
+          f.message,
+        ),
+    ),
+  );
+  const text = run(["hunt", log]);
+  assert.equal(text.status, 2);
+  assert.ok(!text.stdout.includes("no broker-login abuse signs"));
+});
+test("explain disabled realm wording matches the re-enable finding", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brokerreach-"));
+  const file = join(dir, "disabled.json");
+  const doc = JSON.parse(
+    readFileSync(join(ROOT, "examples/exposed-realm.json"), "utf8"),
+  );
+  doc.enabled = false;
+  writeFileSync(file, JSON.stringify(doc));
+  const r = run(["explain", "shop", file, "--version", "26.8.2"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /including realm admin: bob/);
+  assert.match(r.stdout, /REALM_ADMIN_IF_REENABLED/);
+  assert.ok(!r.stdout.includes("no realm admin"));
+});
+test("--help after every command prints help and exits 0", () => {
+  for (const cmd of ["scan", "inventory", "explain", "hunt", "playbook"]) {
+    const r = run([cmd, "--help"]);
+    assert.equal(r.status, 0, cmd);
+    assert.match(r.stdout, /brokerreach hunt/);
+    assert.equal(run([cmd, "-h"]).status, 0, cmd);
+  }
+});
