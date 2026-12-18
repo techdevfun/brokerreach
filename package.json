@@ -1,0 +1,29 @@
+{
+  "name": "brokerreach",
+  "version": "0.1.0",
+  "description": "Which Keycloak realms can a brokered login take over? GitHub Action and CLI that maps identity brokering, declared version and reachable realm admins for CVE-2026-127227, then gates CI. Zero dependencies, Node 20+, offline, never reads secret values.",
+  "type": "module",
+  "bin": { "brokerreach": "./dist/cli.js" },
+  "files": ["dist", "action.yml", "examples", "README.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "license": "MIT",
+  "author": "TECHDEV",
+  "repository": { "type": "git", "url": "https://github.com/techdevfun/brokerreach.git" },
+  "keywords": ["keycloak", "identity-brokering", "cve-2026-127227", "iam", "sso", "sarif", "github-action", "cli", "typescript"],
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/unit.test.js test/e2e.test.js",
+    "lint": "eslint . && prettier --check \"src/**/*.ts\" \"test/**/*.js\" \"scripts/**/*.js\" \"eslint.config.js\"",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.js\" \"scripts/**/*.js\" \"eslint.config.js\"",
+    "preflight": "node scripts/preflight.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.5",
+    "eslint": "^10.15.0",
+    "globals": "^16.5.0",
+    "prettier": "^3.10.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.72.2"
+  }
+}

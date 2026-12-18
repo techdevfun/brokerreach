@@ -1,0 +1,49 @@
+# brokerreach 0.1.0 - which realms can a brokered login take over?
+# fixtures are synthetic (examples/): invented users, fake secrets
+
+$ node dist/cli.js scan examples/exposed-realm.json --version 26.8.2
+brokerreach scan - CVE-2026-127227 (Keycloak identity brokering)
+version: 26.8.2 - vulnerable (26.8.2 is before the fixed release for the 26.8 line)
+
+shop  [EXPOSED]  broker: ON (corp-entra)  reachable users: 3, reachable admins: 1
+  [exposed] BROKER_ON_UNPATCHED: identity brokering is on (corp-entra) and the declared version is before the fixed release (Keycloak 26.8.3)
+  [exposed] REALM_ADMIN_REACHABLE: realm admin reachable through the broker path: bob
+  [exposed] BROKER_OPEN_REGISTRATION: self-registration is allowed while brokering is on; getting a brokered account may be open to anyone
+  [review] SECRET_IN_EXPORT: export carries secret values (1 identity provider, 1 client); values are redacted here, but treat the export file itself as a credential
+  admins in reach: bob (realm-management role realm-admin; via group /platform)
+
+verdict: EXPOSED
+next: upgrade to Keycloak 26.8.3, then run: brokerreach playbook
+exit: 1
+
+$ node dist/cli.js inventory examples/exposed-realm.json --version 26.8.2
+brokerreach inventory - CVE-2026-127227
+
+realm shop [EXPOSED]
+  IdP corp-entra (oidc) ENABLED
+  IdP google (google) disabled
+  user alice - REACHABLE
+  user bob - REACHABLE REALM-ADMIN (realm-management role realm-admin; via group /platform)
+  user carol - REACHABLE
+  user dave-disabled (disabled) - not reachable REALM-ADMIN (realm-management role realm-admin)
+exit: 0
+
+$ node dist/cli.js hunt examples/events.jsonl --realms examples/exposed-realm.json
+brokerreach hunt - CVE-2026-127227
+events read: 4
+
+[exposed] ADMIN_LOGIN_VIA_BROKER 2026-12-16T01:00:00.000Z realm=shop: admin user "bob" logged in via identity provider "corp-entra" from 198.51.100.7
+[review] BROKER_LOGIN_THEN_ADMIN_OP 2026-12-16T01:00:00.000Z realm=shop: "bob" logged in via "corp-entra" and an admin operation (UPDATE) followed within an hour
+[review] BROKER_LOGIN_WITHOUT_LINK 2026-12-16T01:00:00.000Z realm=shop: "bob" logged in via "corp-entra" but the realm export shows no federated identity link for that provider
+exit: 1
+
+$ node dist/cli.js scan examples/clean-realm.json --version 26.8.3
+brokerreach scan - CVE-2026-127227 (Keycloak identity brokering)
+version: 26.8.3 - patched (26.8.3 is at or past the fixed release for the 26.8 line)
+
+internal  [CONTAINED]  broker: off  reachable users: 0, reachable admins: 0
+  [info] NO_BROKER_PATCHED: no enabled identity provider and the version carries the fix
+
+verdict: CONTAINED
+exit: 0
+

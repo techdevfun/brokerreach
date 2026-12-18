@@ -1,0 +1,65 @@
+name: brokerreach
+description: >-
+  Gate CI on Keycloak broker reachability for CVE-2026-127227: which realms
+  have identity brokering on, whether the declared version carries the fix,
+  and which realm admins a brokered login can reach. Offline, reads realm
+  exports only, never reads secret values.
+author: TECHDEV
+inputs:
+  path:
+    description: Realm export JSON file or directory of exports
+    required: false
+    default: "."
+  version:
+    description: Declared Keycloak version, for example 26.8.3 or "RH SSO 7.6.15"
+    required: false
+    default: ""
+  fail-on:
+    description: "Gate threshold: exposed, review or never"
+    required: false
+    default: "review"
+  sarif:
+    description: Optional path to write a SARIF report for code scanning
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 20
+    - name: Build brokerreach from source
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        npm ci --ignore-scripts
+        npm run build
+    - name: Run brokerreach gate
+      shell: bash
+      env:
+        BR_PATH: ${{ inputs.path }}
+        BR_VERSION: ${{ inputs.version }}
+        BR_FAIL_ON: ${{ inputs.fail-on }}
+        BR_SARIF: ${{ inputs.sarif }}
+      run: |
+        set -eu
+        cli="${{ github.action_path }}/dist/cli.js"
+        summary="$(mktemp)"
+        args=(scan "$BR_PATH" --fail-on "$BR_FAIL_ON" --summary "$summary")
+        if [ -n "$BR_VERSION" ]; then
+          args+=(--version "$BR_VERSION")
+        fi
+        if [ -n "$BR_SARIF" ]; then
+          args+=(--sarif "$BR_SARIF")
+        fi
+        set +e
+        node "$cli" "${args[@]}"
+        code=$?
+        set -e
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -s "$summary" ]; then
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit "$code"
+branding:
+  icon: unlock
+  color: red

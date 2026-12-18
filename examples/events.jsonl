@@ -1,0 +1,4 @@
+{"type":"LOGIN","realmId":"shop","username":"alice","sessionId":"s-100","ipAddress":"192.0.2.10","time":1797379200000,"details":{"identity_provider":"corp-entra","username":"alice"}}
+{"type":"LOGIN","realmId":"shop","username":"bob","sessionId":"s-200","ipAddress":"198.51.100.7","time":1797382800000,"details":{"identity_provider":"corp-entra","username":"bob"}}
+{"operationType":"UPDATE","resourceType":"USER","realmId":"shop","time":1797383100000,"authDetails":{"realmId":"shop","username":"bob","ipAddress":"198.51.100.7"}}
+{"type":"LOGIN","realmId":"internal","username":"erin","sessionId":"s-300","ipAddress":"192.0.2.20","time":1797386400000,"details":{"username":"erin"}}

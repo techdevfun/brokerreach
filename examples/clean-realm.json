@@ -1,0 +1,1 @@
+{"_synthetic":"Synthetic example export for brokerreach. No real secrets, users or hosts.","clients":[{"clientId":"internal-web"}],"enabled":true,"identityProviders":[],"realm":"internal","registrationAllowed":false,"users":[{"clientRoles":{"realm-management":["realm-admin"]},"enabled":true,"username":"erin"},{"enabled":true,"realmRoles":["offline_access"],"username":"frank"}]}
