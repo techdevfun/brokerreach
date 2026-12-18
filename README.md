@@ -118,13 +118,21 @@ package or binary.
   so it cannot verify the version actually running, custom authenticators, or
   realms you did not export.
 - The declared version is taken on trust. Lines with no fixed release named
-  in the advisory (for example 25.x or 26.7.x) report UNKNOWN/REVIEW.
+  in the advisory (for example 25.x, 26.7.x, or newer lines such as 26.9.x
+  and 27.x) report UNKNOWN/REVIEW, never a guessed "patched".
 - Partial exports degrade honestly: no `users` field means reachable users
   cannot be counted; no `identityProviders` field means brokering is unknown.
-- Secret values in an export are never printed, only counted, but the export
-  file itself should still be treated as a credential.
-- Hunt sees only the log data supplied, in Keycloak event/admin-event shape.
-  No hits in an export is not proof of no abuse on the server.
+  A realm with `enabled: false` cannot accept logins, so it is capped at
+  REVIEW instead of EXPOSED, with the re-enable risk stated.
+- Secret values in an export are never printed, only counted: identity
+  provider config secrets, client secrets, sensitive client attributes
+  (such as `apiKey`) and user credential material. The export file itself
+  should still be treated as a credential.
+- Hunt sees only the log data supplied, in Keycloak event/admin-event shape,
+  and scopes admin and federated-link checks to each event's own realm. An
+  empty, broken or incomplete log reports REVIEW/UNKNOWN with the count of
+  unparseable lines, never a clean "no signs". No hits in an export is not
+  proof of no abuse on the server.
 
 ## Roadmap
 

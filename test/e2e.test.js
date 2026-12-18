@@ -180,3 +180,86 @@ test("help lists every command", () => {
     assert.match(out, new RegExp(cmd));
   }
 });
+
+test("hunt garbage and empty logs exit 2 UNKNOWN, never 0 clean", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brokerreach-"));
+  const garbage = join(dir, "garbage.jsonl");
+  writeFileSync(garbage, "not json\nmore garbage\n");
+  const r1 = run(["hunt", garbage]);
+  assert.equal(r1.status, 2);
+  assert.match(r1.stdout, /LOG_NO_PARSEABLE_EVENTS/);
+  assert.match(r1.stdout, /2 unparseable/);
+  assert.ok(!r1.stdout.includes("no broker-login abuse signs"));
+  const empty = join(dir, "empty.jsonl");
+  writeFileSync(empty, "");
+  const r2 = run(["hunt", empty, "--json"]);
+  assert.equal(r2.status, 2);
+  const doc = JSON.parse(r2.stdout);
+  assert.equal(doc.result, "REVIEW");
+  assert.equal(doc.events, 0);
+});
+test("hunt partly broken log exits 2 with a warning count", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brokerreach-"));
+  const log = join(dir, "events.jsonl");
+  writeFileSync(
+    log,
+    [
+      JSON.stringify({
+        type: "LOGIN",
+        realmId: "internal",
+        username: "erin",
+        details: {},
+      }),
+      "broken line",
+    ].join("\n"),
+  );
+  const r = run(["hunt", log]);
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /warning: 1 unparseable/);
+  assert.match(r.stdout, /LOG_DATA_INCOMPLETE/);
+});
+test("explain exits on the explained realm verdict, not the worst", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brokerreach-"));
+  const file = join(dir, "two-realms.json");
+  const exposedDoc = JSON.parse(
+    readFileSync(join(ROOT, "examples/exposed-realm.json"), "utf8"),
+  );
+  const cleanDoc = JSON.parse(
+    readFileSync(join(ROOT, "examples/clean-realm.json"), "utf8"),
+  );
+  writeFileSync(file, JSON.stringify([exposedDoc, cleanDoc]));
+  // On 26.8.2 shop is EXPOSED and internal is REVIEW (broker off,
+  // unpatched). Explaining internal must exit 2, not shop's 1.
+  const internal = run(["explain", "internal", file, "--version", "26.8.2"]);
+  assert.equal(internal.status, 2);
+  assert.match(internal.stdout, /realm internal: REVIEW/);
+  const shop = run(["explain", "shop", file, "--version", "26.8.2"]);
+  assert.equal(shop.status, 1);
+});
+test("scan disabled realm is REVIEW exit 2, not EXPOSED", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brokerreach-"));
+  const file = join(dir, "disabled.json");
+  const doc = JSON.parse(
+    readFileSync(join(ROOT, "examples/exposed-realm.json"), "utf8"),
+  );
+  doc.enabled = false;
+  writeFileSync(file, JSON.stringify(doc));
+  const r = run(["scan", file, "--version", "26.8.2"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /verdict: REVIEW/);
+  assert.match(r.stdout, /DISABLED \(enabled: false\)/);
+  assert.ok(!r.stdout.includes("[exposed]"));
+});
+test("scan on 26.9.0 and 27.0.0 is REVIEW unknown, not contained", () => {
+  for (const version of ["26.9.0", "27.0.0"]) {
+    const r = run([
+      "scan",
+      "examples/exposed-realm.json",
+      "--version",
+      version,
+    ]);
+    assert.equal(r.status, 2, version);
+    assert.match(r.stdout, /unknown/);
+    assert.match(r.stdout, /verdict: REVIEW/);
+  }
+});

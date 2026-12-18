@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { analyze, exitCode } from "./analyze.js";
-import { hunt, parseLog } from "./hunt.js";
+import { hunt, parseLogDetailed } from "./hunt.js";
 import { parseExport, type Realm } from "./realm.js";
 import {
   explainText,
@@ -28,7 +28,9 @@ Usage:
 
 Version may also come from --version-file <file> or $BROKERREACH_VERSION.
 Exit codes: 0 contained / no hunt hits, 1 exposed / hunt hits, 2 review
-(under the default --fail-on review). Offline: reads only files you pass,
+or an empty, broken or incomplete hunt log (under the default
+--fail-on review; explain exits on the explained realm's own verdict).
+Offline: reads only files you pass,
 never reads secret values, never calls the network.
 `;
 
@@ -153,31 +155,46 @@ function main(argv: string[]): number {
       return 0;
     }
     const text = explainText(result, realmName);
-    if (!text) {
+    const explained = result.realms.find((r) => r.realm.name === realmName);
+    if (!text || !explained) {
       throw new Error(
         `realm "${realmName}" not found; have: ${result.realms.map((r) => r.realm.name).join(", ")}`,
       );
     }
     process.stdout.write(text);
-    return exitCode(result.verdict, args.failOn);
+    // Exit on the explained realm's own verdict, not the worst realm
+    // in the file.
+    return exitCode(explained.verdict, args.failOn);
   }
 
   if (command === "hunt") {
     const logPath = args.positional[0];
     if (!logPath) throw new Error("hunt needs an events file (JSON or JSONL)");
-    const events = parseLog(readFileSync(logPath, "utf8"));
+    const { events, diagnostics } = parseLogDetailed(
+      readFileSync(logPath, "utf8"),
+    );
     const realms = args.realms.length ? loadRealms(args.realms) : [];
-    const findings = hunt(events, realms);
+    const findings = hunt(events, realms, diagnostics);
     if (args.json) {
       process.stdout.write(
         JSON.stringify(
-          { tool: "brokerreach", events: events.length, findings },
+          {
+            tool: "brokerreach",
+            events: events.length,
+            diagnostics,
+            result: findings.some((f) => f.level === "exposed")
+              ? "HITS"
+              : findings.length
+                ? "REVIEW"
+                : "NO_SIGNS",
+            findings,
+          },
           null,
           2,
         ) + "\n",
       );
     } else {
-      process.stdout.write(huntText(findings, events.length));
+      process.stdout.write(huntText(findings, events.length, diagnostics));
     }
     return findings.some((f) => f.level === "exposed")
       ? 1

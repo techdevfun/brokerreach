@@ -1,5 +1,5 @@
 import type { RealmResult, ScanResult } from "./analyze.js";
-import type { HuntFinding } from "./hunt.js";
+import type { HuntFinding, LogDiagnostics } from "./hunt.js";
 import type { VersionVerdict } from "./version.js";
 
 export const CVE = "CVE-2026-127227";
@@ -15,7 +15,8 @@ function realmLine(r: RealmResult): string {
     r.realm.users === null
       ? "users: not exported"
       : `reachable users: ${r.reachableUsers.length}, reachable admins: ${r.reachableAdmins.length}`;
-  return `${r.realm.name}  [${r.verdict}]  ${broker}  ${users}`;
+  const disabled = r.realm.enabled ? "" : "  realm: DISABLED (enabled: false)";
+  return `${r.realm.name}  [${r.verdict}]  ${broker}  ${users}${disabled}`;
 }
 
 export function scanText(result: ScanResult): string {
@@ -60,6 +61,7 @@ export function scanJson(result: ScanResult): string {
         realms: result.realms.map((r) => ({
           realm: r.realm.name,
           source: r.realm.source,
+          enabled: r.realm.enabled,
           verdict: r.verdict,
           brokerEnabled: r.brokerEnabled,
           enabledIdps: r.enabledIdps,
@@ -91,7 +93,7 @@ export function scanSummary(result: ScanResult): string {
   ];
   for (const r of result.realms) {
     lines.push(
-      `| ${r.realm.name} | ${r.verdict} | ` +
+      `| ${r.realm.name}${r.realm.enabled ? "" : " (disabled)"} | ${r.verdict} | ` +
         `${r.brokerEnabled === null ? "unknown" : r.brokerEnabled ? r.enabledIdps.join(", ") : "off"} | ` +
         `${r.realm.users === null ? "not exported" : r.reachableUsers.length} | ${r.reachableAdmins.length} |`,
     );
@@ -161,7 +163,9 @@ export function scanSarif(result: ScanResult): string {
 export function inventoryText(result: ScanResult): string {
   const lines = [`brokerreach inventory - ${CVE}`, ""];
   for (const r of result.realms) {
-    lines.push(`realm ${r.realm.name} [${r.verdict}]`);
+    lines.push(
+      `realm ${r.realm.name} [${r.verdict}]${r.realm.enabled ? "" : " DISABLED (enabled: false)"}`,
+    );
     const idps = r.realm.identityProviders;
     if (idps === null) lines.push("  identity providers: not in export");
     else if (!idps.length) lines.push("  identity providers: none");
@@ -197,11 +201,17 @@ export function explainText(
   const r = result.realms.find((x) => x.realm.name === realmName);
   if (!r) return null;
   const lines = [
-    `realm ${r.realm.name}: ${r.verdict}`,
+    `realm ${r.realm.name}: ${r.verdict}${r.realm.enabled ? "" : " (realm DISABLED, enabled: false)"}`,
     `declared version: ${result.version.raw ?? "(not declared)"} - ${result.version.state}`,
     "",
     "reachability path:",
   ];
+  if (!r.realm.enabled) {
+    lines.push(
+      "  realm is disabled, so it cannot accept broker logins today and is not EXPOSED;",
+      "  the path below is what re-enabling it before patching would reopen",
+    );
+  }
   if (r.brokerEnabled === null) {
     lines.push(
       "  export omits identityProviders, so the broker path can neither be confirmed nor ruled out",
@@ -237,13 +247,36 @@ export function explainText(
   return lines.join("\n") + "\n";
 }
 
-export function huntText(findings: HuntFinding[], eventCount: number): string {
-  const lines = [`brokerreach hunt - ${CVE}`, `events read: ${eventCount}`, ""];
-  if (!findings.length) {
-    lines.push("no broker-login abuse signs in the supplied log data");
+export function huntText(
+  findings: HuntFinding[],
+  eventCount: number,
+  diagnostics?: LogDiagnostics,
+): string {
+  const lines = [`brokerreach hunt - ${CVE}`, `events read: ${eventCount}`];
+  const bad =
+    (diagnostics?.unparseableLines ?? 0) +
+    (diagnostics?.malformedEntries ?? 0) +
+    (diagnostics?.incompleteEvents ?? 0);
+  if (diagnostics && (bad || !eventCount)) {
     lines.push(
-      "(absence in this export is not proof of absence on the server)",
+      `warning: ${diagnostics.unparseableLines} unparseable line(s), ` +
+        `${diagnostics.malformedEntries} malformed entr(ies), ` +
+        `${diagnostics.incompleteEvents} incomplete event(s) - ` +
+        "result is REVIEW/UNKNOWN, not clean",
     );
+  }
+  lines.push("");
+  if (!findings.length) {
+    if (eventCount && !bad) {
+      lines.push("no broker-login abuse signs in the supplied log data");
+      lines.push(
+        "(absence in this export is not proof of absence on the server)",
+      );
+    } else {
+      lines.push(
+        "UNKNOWN: the supplied log data cannot support a clean conclusion",
+      );
+    }
   }
   for (const f of findings) {
     lines.push(

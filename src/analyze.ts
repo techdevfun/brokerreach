@@ -48,10 +48,14 @@ export function analyzeRealm(
   const enabledUsers = (realm.users ?? []).filter((u) => u.enabled);
   // The CVE lets a brokered login finish as any local user, so while the
   // broker path is open and the version is not confirmed patched, every
-  // enabled local user is reachable through it.
+  // enabled local user is reachable through it. A disabled realm cannot
+  // accept logins at all, so nobody is reachable through it today; the
+  // would-be reach is still recorded for the re-enable warning below.
   const pathOpen = brokerEnabled === true && version.state !== "patched";
-  const reachableUsers = pathOpen ? enabledUsers : [];
+  const wouldBeReachable = pathOpen ? enabledUsers : [];
+  const reachableUsers = realm.enabled ? wouldBeReachable : [];
   const reachableAdmins = reachableUsers.filter((u) => u.isAdmin);
+  const wouldBeAdmins = wouldBeReachable.filter((u) => u.isAdmin);
 
   let verdict: Verdict;
   if (brokerEnabled === null) {
@@ -65,7 +69,7 @@ export function analyzeRealm(
     verdict = "EXPOSED";
     add(
       "BROKER_ON_UNPATCHED",
-      "exposed",
+      realm.enabled ? "exposed" : "review",
       `identity brokering is on (${enabledIdps.map((p) => p.alias).join(", ")}) ` +
         `and the declared version is before the fixed release (${version.fixedTarget})`,
     );
@@ -101,11 +105,23 @@ export function analyzeRealm(
     );
   }
 
+  // A disabled realm cannot accept broker logins, so it is never
+  // EXPOSED today. Cap at REVIEW: the configuration is one re-enable
+  // away from the verdict above, which is exactly what REVIEW means.
+  if (!realm.enabled && verdict === "EXPOSED") verdict = "REVIEW";
+
   if (reachableAdmins.length) {
     add(
       "REALM_ADMIN_REACHABLE",
       "exposed",
       `realm admin reachable through the broker path: ${reachableAdmins.map((u) => u.username).join(", ")}`,
+    );
+  }
+  if (!realm.enabled && wouldBeAdmins.length) {
+    add(
+      "REALM_ADMIN_IF_REENABLED",
+      "review",
+      `realm admin would be reachable through the broker path if this disabled realm were re-enabled: ${wouldBeAdmins.map((u) => u.username).join(", ")}`,
     );
   }
   if (pathOpen && realm.users === null) {
@@ -125,16 +141,37 @@ export function analyzeRealm(
   const idpSecrets = (realm.identityProviders ?? []).filter(
     (p) => p.secretPresent,
   ).length;
-  if (idpSecrets || realm.clientSecretCount) {
+  const secretParts = [
+    `${idpSecrets} identity provider`,
+    `${realm.clientSecretCount} client`,
+  ];
+  if (realm.clientAttributeSecretCount) {
+    secretParts.push(`${realm.clientAttributeSecretCount} client attribute`);
+  }
+  if (realm.userCredentialCount) {
+    secretParts.push(`${realm.userCredentialCount} user credential`);
+  }
+  if (
+    idpSecrets ||
+    realm.clientSecretCount ||
+    realm.clientAttributeSecretCount ||
+    realm.userCredentialCount
+  ) {
     add(
       "SECRET_IN_EXPORT",
       "review",
-      `export carries secret values (${idpSecrets} identity provider, ${realm.clientSecretCount} client); ` +
+      `export carries secret values (${secretParts.join(", ")}); ` +
         "values are redacted here, but treat the export file itself as a credential",
     );
   }
   if (!realm.enabled) {
-    add("REALM_DISABLED", "info", "realm is disabled in the export");
+    add(
+      "REALM_DISABLED",
+      verdict === "CONTAINED" ? "info" : "review",
+      "realm is disabled (enabled: false) in the export, so it cannot accept " +
+        "broker logins and is not EXPOSED today; re-enabling it before " +
+        "patching would reopen the broker path",
+    );
   }
 
   return {

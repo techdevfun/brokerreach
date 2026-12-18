@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { analyze, exitCode } from "../dist/analyze.js";
-import { hunt, parseLog } from "../dist/hunt.js";
+import { hunt, parseLog, parseLogDetailed } from "../dist/hunt.js";
 import { parseExport } from "../dist/realm.js";
 import { scanJson, scanSarif, scanSummary, scanText } from "../dist/report.js";
 import { classifyVersion } from "../dist/version.js";
@@ -48,9 +48,12 @@ test("version lines with no named fix are unknown", () => {
   assert.equal(classifyVersion("25.0.6").state, "unknown");
   assert.equal(classifyVersion("26.7.1").state, "unknown");
 });
-test("newer upstream lines carry the fix", () => {
-  assert.equal(classifyVersion("26.9.0").state, "patched");
-  assert.equal(classifyVersion("27.1.0").state, "patched");
+test("newer lines with no named fix are unknown, not guessed patched", () => {
+  assert.equal(classifyVersion("26.9.0").state, "unknown");
+  assert.equal(classifyVersion("27.0.0").state, "unknown");
+  assert.equal(classifyVersion("27.1.0").state, "unknown");
+  assert.equal(verdictOf(realm(), "26.9.0"), "REVIEW");
+  assert.equal(verdictOf(realm(), "27.0.0"), "REVIEW");
 });
 
 // --- verdict logic ---
@@ -356,5 +359,223 @@ test("product code makes no network calls", () => {
       "utf8",
     );
     assert.ok(!/\bfetch\s*\(|node:http|node:https|node:net/.test(src), f);
+  }
+});
+
+// --- gap-fill regressions (council probes, 2026-12-18) ---
+test("hunt on garbage or empty log is REVIEW/UNKNOWN, never clean", () => {
+  for (const text of [
+    "",
+    "   \n",
+    "not json at all\nmore garbage\n",
+    "[]",
+    '{"events":[]}',
+    "42",
+    '{"foo":1}',
+  ]) {
+    const { events, diagnostics } = parseLogDetailed(text);
+    assert.equal(events.length, 0, text);
+    const findings = hunt(events, [], diagnostics);
+    assert.ok(
+      findings.some(
+        (f) => f.id === "LOG_NO_PARSEABLE_EVENTS" && f.level === "review",
+      ),
+      text,
+    );
+  }
+  const garbage = parseLogDetailed("junk line\nanother junk\n");
+  assert.equal(garbage.diagnostics.unparseableLines, 2);
+  assert.match(
+    hunt(garbage.events, [], garbage.diagnostics)[0].message,
+    /2 unparseable/,
+  );
+});
+test("hunt counts unparseable and malformed lines beside real events", () => {
+  const text = [
+    JSON.stringify({
+      type: "LOGIN",
+      realmId: "r",
+      username: "alice",
+      details: {},
+    }),
+    "this is not json",
+    JSON.stringify({ noType: true }),
+    JSON.stringify(42),
+  ].join("\n");
+  const { events, diagnostics } = parseLogDetailed(text);
+  assert.equal(events.length, 1);
+  assert.equal(diagnostics.unparseableLines, 1);
+  assert.equal(diagnostics.malformedEntries, 2);
+  const findings = hunt(events, [], diagnostics);
+  assert.ok(
+    findings.some(
+      (f) => f.id === "LOG_DATA_INCOMPLETE" && f.level === "review",
+    ),
+  );
+  assert.match(findings[0].message, /not a clean result/);
+});
+test("hunt flags login events missing username or realm as incomplete", () => {
+  const { events, diagnostics } = parseLogDetailed(
+    JSON.stringify([{ type: "LOGIN", details: { identity_provider: "corp" } }]),
+  );
+  assert.equal(diagnostics.incompleteEvents, 1);
+  assert.ok(
+    hunt(events, [], diagnostics).some((f) => f.id === "LOG_DATA_INCOMPLETE"),
+  );
+});
+test("hunt admin check is scoped to the event realm", () => {
+  const realms = parseExport(
+    [
+      realm({
+        realm: "shop",
+        users: [{ username: "bob", realmRoles: ["admin"] }],
+      }),
+      realm({
+        realm: "other",
+        users: [
+          {
+            username: "bob",
+            federatedIdentities: [{ identityProvider: "corp" }],
+          },
+        ],
+      }),
+    ],
+    "t",
+  );
+  const loginIn = (realmId) =>
+    parseLog(
+      JSON.stringify([
+        {
+          type: "LOGIN",
+          realmId,
+          username: "bob",
+          details: { identity_provider: "corp" },
+        },
+      ]),
+    );
+  // bob is admin in shop only; the same broker login in other is clean.
+  assert.deepEqual(hunt(loginIn("other"), realms), []);
+  assert.ok(
+    hunt(loginIn("shop"), realms).some(
+      (f) => f.id === "ADMIN_LOGIN_VIA_BROKER" && f.level === "exposed",
+    ),
+  );
+});
+test("hunt without users in export is UNKNOWN, not WITHOUT_LINK", () => {
+  const doc = realm({ realm: "shop" });
+  delete doc.users;
+  const realms = parseExport(doc, "t");
+  const events = parseLog(
+    JSON.stringify([
+      {
+        type: "LOGIN",
+        realmId: "shop",
+        username: "alice",
+        details: { identity_provider: "corp" },
+      },
+    ]),
+  );
+  const findings = hunt(events, realms);
+  assert.ok(!findings.some((f) => f.id === "BROKER_LOGIN_WITHOUT_LINK"));
+  assert.ok(
+    findings.some(
+      (f) => f.id === "FEDERATED_LINK_UNKNOWN" && f.level === "review",
+    ),
+  );
+  assert.match(findings[0].message, /no users field/);
+});
+test("hunt link check is scoped to the event realm", () => {
+  const realms = parseExport(
+    [
+      realm({
+        realm: "shop",
+        users: [
+          {
+            username: "alice",
+            federatedIdentities: [{ identityProvider: "corp" }],
+          },
+        ],
+      }),
+      realm({ realm: "other", users: [{ username: "alice" }] }),
+    ],
+    "t",
+  );
+  const events = parseLog(
+    JSON.stringify([
+      {
+        type: "LOGIN",
+        realmId: "other",
+        username: "alice",
+        details: { identity_provider: "corp" },
+      },
+    ]),
+  );
+  const findings = hunt(events, realms);
+  assert.ok(
+    findings.some(
+      (f) => f.id === "BROKER_LOGIN_WITHOUT_LINK" && f.realm === "other",
+    ),
+  );
+});
+test("disabled realm is capped at REVIEW, never EXPOSED", () => {
+  const doc = realm({
+    enabled: false,
+    users: [{ username: "root", realmRoles: ["admin"] }],
+  });
+  const result = analyze(parseExport(doc, "t"), classifyVersion("26.8.2"));
+  assert.equal(result.verdict, "REVIEW");
+  assert.equal(result.realms[0].reachableUsers.length, 0);
+  assert.equal(result.realms[0].reachableAdmins.length, 0);
+  assert.ok(!result.findings.some((f) => f.level === "exposed"));
+  assert.ok(result.findings.some((f) => f.id === "REALM_DISABLED"));
+  assert.ok(
+    result.findings.some(
+      (f) => f.id === "REALM_ADMIN_IF_REENABLED" && /root/.test(f.message),
+    ),
+  );
+  assert.match(scanText(result), /DISABLED \(enabled: false\)/);
+  assert.equal(JSON.parse(scanJson(result)).realms[0].enabled, false);
+  // Disabled on a patched version stays CONTAINED.
+  assert.equal(verdictOf(realm({ enabled: false }), "26.8.3"), "CONTAINED");
+});
+test("user credentials and client apiKey are counted, never printed", () => {
+  const doc = realm({
+    users: [
+      {
+        username: "alice",
+        credentials: [
+          {
+            type: "password",
+            secretData:
+              '{"value":"DO-NOT-PRINT-HASH","salt":"DO-NOT-PRINT-SALT"}',
+          },
+          { type: "otp", secretData: "**********" },
+        ],
+      },
+    ],
+    clients: [
+      {
+        clientId: "web",
+        attributes: { apiKey: "DO-NOT-PRINT-APIKEY", note: "plain" },
+      },
+    ],
+  });
+  const parsed = parseExport(doc, "t")[0];
+  assert.equal(parsed.userCredentialCount, 1);
+  assert.equal(parsed.clientAttributeSecretCount, 1);
+  const result = analyze([parsed], classifyVersion("26.8.3"));
+  const finding = result.findings.find((f) => f.id === "SECRET_IN_EXPORT");
+  assert.ok(finding);
+  assert.match(finding.message, /1 client attribute/);
+  assert.match(finding.message, /1 user credential/);
+  for (const out of [
+    scanText(result),
+    scanJson(result),
+    scanSummary(result),
+    scanSarif(result),
+  ]) {
+    assert.ok(!out.includes("DO-NOT-PRINT-HASH"));
+    assert.ok(!out.includes("DO-NOT-PRINT-SALT"));
+    assert.ok(!out.includes("DO-NOT-PRINT-APIKEY"));
   }
 });

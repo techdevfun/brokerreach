@@ -129,18 +129,10 @@ export function classifyVersion(
     };
   }
 
-  // Newer than the fixed upstream line: 26.9+, 27+ carry the fix forward.
-  if (major > 26 || (major === 26 && minor > 8)) {
-    return {
-      raw,
-      product,
-      parsed,
-      state: "patched",
-      fixedTarget: "Keycloak 26.8.3",
-      reason: `${raw} is newer than the fixed 26.8.3 line`,
-    };
-  }
-
+  // Lines newer than the fixed upstream line (26.9+, 27+) have no fixed
+  // release named in the advisory either. They may well carry the fix,
+  // but the blueprint rule is strict: no named fixed release means
+  // UNKNOWN, never a guessed "patched".
   return {
     raw,
     product,

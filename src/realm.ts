@@ -34,7 +34,12 @@ export interface Realm {
   identityProviders: IdentityProvider[] | null;
   /** null when the export omits users entirely. */
   users: RealmUser[] | null;
+  /** Clients carrying a real `secret` value. Values are never kept. */
   clientSecretCount: number;
+  /** Sensitive client attribute values (apiKey and friends), counted only. */
+  clientAttributeSecretCount: number;
+  /** User credential entries carrying secret material, counted only. */
+  userCredentialCount: number;
 }
 
 type Obj = Record<string, unknown>;
@@ -52,18 +57,57 @@ function str(v: unknown, fallback = ""): string {
   return typeof v === "string" && v ? v : fallback;
 }
 
-const SECRET_KEYS = /secret|password|privatekey|private_key|bindcredential/i;
+const SECRET_KEYS =
+  /secret|password|privatekey|private_key|bindcredential|apikey|api_key|api-key/i;
+
+/** A real secret value, not a masked or vault-placeholder stand-in. */
+function isRealSecret(v: unknown): v is string {
+  return (
+    typeof v === "string" &&
+    v.length > 0 &&
+    !/^\*+$/.test(v) &&
+    !v.startsWith("${")
+  );
+}
 
 function hasSecretValue(config: unknown): boolean {
   if (!isObj(config)) return false;
   return Object.entries(config).some(
-    ([k, v]) =>
-      SECRET_KEYS.test(k) &&
-      typeof v === "string" &&
-      v.length > 0 &&
-      !/^\*+$/.test(v) &&
-      !v.startsWith("${"),
+    ([k, v]) => SECRET_KEYS.test(k) && isRealSecret(v),
   );
+}
+
+/** Count sensitive attribute values on a client (apiKey and friends). */
+function countAttributeSecrets(attributes: unknown): number {
+  if (!isObj(attributes)) return 0;
+  return Object.entries(attributes).filter(
+    ([k, v]) => SECRET_KEYS.test(k) && isRealSecret(v),
+  ).length;
+}
+
+/**
+ * Count user credential entries that carry secret material. Keycloak
+ * exports put it in `secretData` (a JSON string holding the password
+ * hash and salt); older shapes use `value` or `hash`. Only the count is
+ * kept, never the material itself.
+ */
+function countUserCredentials(users: unknown): number {
+  let count = 0;
+  for (const u of asArray(users)) {
+    if (!isObj(u)) continue;
+    for (const cred of asArray(u.credentials)) {
+      if (!isObj(cred)) continue;
+      if (
+        isRealSecret(cred.secretData) ||
+        isRealSecret(cred.value) ||
+        isRealSecret(cred.hash) ||
+        isRealSecret(cred.password)
+      ) {
+        count++;
+      }
+    }
+  }
+  return count;
 }
 
 /** Client roles in realm-management that amount to realm administration. */
@@ -245,15 +289,15 @@ export function parseRealm(raw: Obj, source: string): Realm {
       .map((u) => parseUser(u, defs, groups));
   }
 
-  const clientSecretCount = asArray(raw.clients)
-    .filter(isObj)
-    .filter(
-      (c) =>
-        typeof c.secret === "string" &&
-        c.secret.length > 0 &&
-        !/^\*+$/.test(c.secret) &&
-        !c.secret.startsWith("${"),
-    ).length;
+  const clients = asArray(raw.clients).filter(isObj);
+  const clientSecretCount = clients.filter((c) =>
+    isRealSecret(c.secret),
+  ).length;
+  const clientAttributeSecretCount = clients.reduce(
+    (sum, c) => sum + countAttributeSecrets(c.attributes),
+    0,
+  );
+  const userCredentialCount = countUserCredentials(raw.users);
 
   return {
     name: str(raw.realm, str(raw.id, "(unnamed realm)")),
@@ -263,6 +307,8 @@ export function parseRealm(raw: Obj, source: string): Realm {
     identityProviders: idps,
     users,
     clientSecretCount,
+    clientAttributeSecretCount,
+    userCredentialCount,
   };
 }
 
